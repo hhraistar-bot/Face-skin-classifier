@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Face Skin Condition Classifier</title>
+<style>
+  :root{
+    --primary:#2b4eff;
+    --primary-dark:#1e38c8;
+    --muted:#7a7a8c;
+    --bg:#eef1ff;
+    --card:#fff;
+  }
+  body{
+    font-family: Inter, Roboto, Arial, sans-serif;
+    background:var(--bg);
+    margin:0;
+    padding:20px;
+  }
+  .container{
+    max-width:920px;
+    margin:auto;
+    background:var(--card);
+    padding:20px;
+    border-radius:12px;
+    box-shadow:0 6px 18px rgba(0,0,0,0.08);
+  }
+  h1{
+    text-align:center;
+    color:var(--primary);
+    margin:0 0 12px;
+  }
+  .preview{
+    width:100%;
+    height:320px;
+    border:2px dashed #d6d9ff;
+    border-radius:10px;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    margin-bottom:12px;
+    overflow:hidden;
+    background:linear-gradient(90deg,#fafbff,#f3f6ff);
+  }
+  .preview img{ max-height:100%; max-width:100%; object-fit:contain; }
+  .controls{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  input[type=file]{ padding:6px; }
+  button{
+    padding:10px 14px;
+    background:var(--primary);
+    color:#fff;
+    border:none;
+    border-radius:8px;
+    cursor:pointer;
+    font-size:15px;
+  }
+  button:disabled{ opacity:0.55; cursor:default; }
+  .status{
+    margin-top:10px;
+    font-size:14px;
+    color:var(--muted);
+  }
+  .results{ margin-top:16px; }
+  .top-result{
+    display:flex;
+    gap:12px;
+    align-items:center;
+    margin-bottom:12px;
+  }
+  .top-result .badge{
+    background:#f3f5ff;
+    padding:10px 14px;
+    border-radius:8px;
+    font-weight:600;
+    color:var(--primary-dark);
+    min-width:160px;
+    text-align:center;
+  }
+  .list .result{
+    display:flex;
+    flex-direction:column;
+    gap:6px;
+    background:#fbfdff;
+    padding:10px;
+    border-radius:8px;
+    margin-bottom:8px;
+  }
+  .bar{
+    height:10px;
+    background:#e9edff;
+    border-radius:6px;
+    overflow:hidden;
+  }
+  .bar > span{
+    display:block;
+    height:100%;
+    background:linear-gradient(90deg,var(--primary),var(--primary-dark));
+  }
+
+  @media (min-width:720px){
+    .top-result{ justify-content:flex-start; }
+  }
+</style>
+</head>
+<body>
+  <div class="container">
+    <h1>Face Skin Condition Classifier</h1>
+
+    <div class="preview" id="preview">Upload or capture a face image</div>
+
+    <div class="controls">
+      <!-- capture="environment" hints mobile to use back camera for better skin photos -->
+      <input type="file" id="imageUpload" accept="image/*" capture="environment">
+      <button id="predictBtn" disabled>Predict</button>
+      <button id="clearBtn" disabled>Clear</button>
+      <div style="flex:1"></div>
+      <small style="color:var(--muted)">Model source: Teachable Machine</small>
+    </div>
+
+    <div class="status" id="status">Loading AI model...</div>
+
+    <div class="results" id="results" aria-live="polite"></div>
+  </div>
+
+  <!-- Fixed TFJS + Teachable Machine versions (more stable than @latest) -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8.4/dist/teachablemachine-image.min.js"></script>
+
+  <script>
+  // ----- CONFIG -----
+  // Replace this with your model's public URL or a relative path if hosted in the repo
+  // Example: const MODEL_URL = "./model/";   // if model.json is at ./model/model.json
+  const MODEL_URL = "https://teachablemachine-community.github.io/tm-image-demo-model/";
+
+  // ----- STATE -----
+  let model = null;
+  let imageElement = null;
+  const predictBtn = document.getElementById('predictBtn');
+  const clearBtn = document.getElementById('clearBtn');
+  const statusEl = document.getElementById('status');
+  const preview = document.getElementById('preview');
+  const resultsEl = document.getElementById('results');
+  const fileInput = document.getElementById('imageUpload');
+
+  // Disable controls until ready
+  predictBtn.disabled = true;
+  clearBtn.disabled = true;
+
+  // Load the Teachable Machine model
+  async function loadModel(){
+    try{
+      statusEl.innerText = "Loading AI model...";
+      model = await tmImage.load(MODEL_URL + "model.json", MODEL_URL + "metadata.json");
+      statusEl.innerText = "Model loaded successfully ✅";
+      // enable predict only when an image is present
+      updateButtons();
+    }catch(err){
+      console.error(err);
+      statusEl.innerText = "Model loading failed ❌ — see console for details";
+    }
+  }
+  loadModel();
+
+  // Handle image upload / capture
+  fileInput.addEventListener('change', function(e){
+    const file = e.target.files && e.target.files[0];
+    if(!file) return clearImage();
+
+    // Basic file type check
+    if(!file.type.startsWith('image/')){
+      alert('Please select an image file.');
+      fileInput.value = '';
+      return;
+    }
+
+    const img = document.createElement('img');
+    // For some mobile browsers setting crossOrigin helps when combining with canvas/tf
+    img.crossOrigin = "anonymous";
+    const objectUrl = URL.createObjectURL(file);
+    img.src = objectUrl;
+
+    // When loaded, revoke object URL and show preview
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      preview.innerHTML = "";
+      preview.appendChild(img);
+      imageElement = img;
+      statusEl.innerText = "Image ready. Click Predict ▶";
+      updateButtons();
+      // optional: auto-predict when both model and image are ready
+      // if(model) predict();
+    };
+    img.onerror = (err) => {
+      console.error('Image load error', err);
+      alert('Could not load the image. Try a different file.');
+      URL.revokeObjectURL(objectUrl);
+      clearImage();
+    };
+  });
+
+  // Predict button
+  predictBtn.addEventListener('click', predict);
+
+  // Clear button
+  clearBtn.addEventListener('click', clearImage);
+
+  // Update button enabled state
+  function updateButtons(){
+    predictBtn.disabled = !(model && imageElement);
+    clearBtn.disabled = !imageElement;
+  }
+
+  // Run prediction and render results
+  async function predict(){
+    if(!model){
+      alert('Model not loaded yet.');
+      return;
+    }
+    if(!imageElement){
+      alert('Please upload an image first.');
+      return;
+    }
+
+    try{
+      predictBtn.disabled = true;
+      statusEl.innerText = "Running prediction...";
+      resultsEl.innerHTML = "";
+
+      // tmImage's predict accepts an HTMLImageElement
+      let predictions = await model.predict(imageElement);
+
+      // sort highest first
+      predictions.sort((a,b) => b.probability - a.probability);
+
+      // Top result card
+      const top = predictions[0];
+      const topHtml = document.createElement('div');
+      topHtml.className = 'top-result';
+      topHtml.innerHTML = `
+        <div class="badge">
+          ${top.className} — ${(top.probability * 100).toFixed(2)}%
+        </div>
+        <div style="color:var(--muted)">Top prediction</div>
+      `;
+      resultsEl.appendChild(topHtml);
+
+      // Full list with bars
+      const list = document.createElement('div');
+      list.className = 'list';
+      predictions.forEach(p => {
+        const r = document.createElement('div');
+        r.className = 'result';
+        const label = document.createElement('div');
+        label.style.display = 'flex';
+        label.style.justifyContent = 'space-between';
+        label.innerHTML = `<strong>${p.className}</strong><span style="color:var(--muted)">${(p.probability*100).toFixed(2)}%</span>`;
+        const barWrap = document.createElement('div');
+        barWrap.className = 'bar';
+        const barInner = document.createElement('span');
+        barInner.style.width = (p.probability * 100) + '%';
+        barInner.style.transition = 'width 400ms ease';
+        barWrap.appendChild(barInner);
+
+        r.appendChild(label);
+        r.appendChild(barWrap);
+        list.appendChild(r);
+      });
+
+      resultsEl.appendChild(list);
+      statusEl.innerText = "Prediction complete";
+    }catch(err){
+      console.error(err);
+      statusEl.innerText = "Prediction failed — see console";
+      alert('Prediction error. Check console for details.');
+    }finally{
+      updateButtons();
+    }
+  }
+
+  function clearImage(){
+    preview.innerHTML = 'Upload or capture a face image';
+    resultsEl.innerHTML = '';
+    imageElement = null;
+    fileInput.value = '';
+    statusEl.innerText = model ? 'Model loaded' : 'Model loading...';
+    updateButtons();
+  }
+  </script>
+</body>
+</html>
